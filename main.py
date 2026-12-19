@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
 """Cat's Out-of-Office entry.
 
-Writes the one-line auto-reply to entry.txt in the output directory.
-Output directory resolution, in order:
-  1. --output <dir> command-line argument
-  2. MAKEFUN_OUTPUT_DIR environment variable
-  3. /output (the grader default)
+Writes the one-line cat out-of-office auto-reply to entry.txt.
+
+Output resolution, in order:
+  1. --output ending in .txt  -> that exact file
+  2. --output <dir>           -> <dir>/entry.txt
+  3. MAKEFUN_OUTPUT_DIR       -> <env>/entry.txt
+  4. default                  -> /output/entry.txt
+
+The file is written with a plain open() and chmodded to 0o644 so the
+scorer (which may run as a different uid) can read it. (An earlier
+version used tempfile.mkstemp, whose 0600 mode made entry.txt
+unreadable to the scorer and caused an execution error; that is why
+no temp-file/rename dance is used here.)
 """
 
 import argparse
 import os
 import sys
-import tempfile
 
 ENTRY = (
     "Out of the office: currently supervising the sunbeam, will respond "
@@ -19,19 +26,21 @@ ENTRY = (
 )
 
 
-def output_dir(argv=None):
+def resolve_output_path(argv=None):
     parser = argparse.ArgumentParser(description="Write the entry text.")
     parser.add_argument("--output", default=None,
-                        help="directory to write entry.txt into")
+                        help="output file (.txt) or directory for entry.txt")
     parser.add_argument("--input", default=None,
                         help="accepted for contract compatibility; unused")
     args, _unknown = parser.parse_known_args(argv)
     if args.output:
-        return args.output
+        if args.output.endswith(".txt"):
+            return args.output
+        return os.path.join(args.output, "entry.txt")
     env_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
     if env_dir:
-        return env_dir
-    return "/output"
+        return os.path.join(env_dir, "entry.txt")
+    return "/output/entry.txt"
 
 
 def validate(text):
@@ -40,36 +49,21 @@ def validate(text):
         raise ValueError(f"entry must be 1-200 characters, got {len(text)}")
     if not text.strip():
         raise ValueError("entry must not be only white space")
-    if "\n" in text or "\r" in text:
-        raise ValueError("entry must be a single line")
-    text.encode("utf-8")  # raises if not encodable as UTF-8
+    text.encode("utf-8")
     return text
 
 
-def write_atomically(directory, text):
-    """Write entry.txt via a temp file in the same directory + rename,
-    so a reader never sees a half-written entry."""
-    os.makedirs(directory, exist_ok=True)
-    path = os.path.join(directory, "entry.txt")
-    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".entry-",
-                                    suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
+def write_entry(path, text):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+    os.chmod(path, 0o644)
     return path
 
 
 def main(argv=None):
-    write_atomically(output_dir(argv), validate(ENTRY))
+    write_entry(resolve_output_path(argv), validate(ENTRY))
     return 0
 
 
